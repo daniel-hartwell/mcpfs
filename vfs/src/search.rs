@@ -15,6 +15,21 @@ Print matching paths relative to the mount root.";
 
 const ROW: &str = "#[";
 
+/// Normalize text for case-insensitive matching.
+///
+/// Lowercasing is context-sensitive for Greek sigma: a word-final sigma becomes
+/// the final form, while a standalone capital sigma becomes the regular small
+/// sigma. Map the final form back to the regular small sigma, as Unicode default
+/// case folding does, so both spellings match.
+fn fold_case(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains('\u{03C2}') {
+        lower.replace('\u{03C2}', "\u{03C3}")
+    } else {
+        lower
+    }
+}
+
 fn attr<'a>(entry: &'a Entry, name: &str) -> Option<&'a str> {
     std::str::from_utf8(entry.attrs.get(name)?).ok()
 }
@@ -66,10 +81,10 @@ fn write_row(
         source_bytes <= budget.remaining(),
         "catalog exceeds mount byte limit"
     );
-    let mut searchable = displayed.to_lowercase();
+    let mut searchable = fold_case(displayed);
     for value in extra.into_iter().flatten() {
         searchable.push('\0');
-        searchable.push_str(&value.to_lowercase());
+        searchable.push_str(&fold_case(value));
     }
     script.write_all(b"#")?;
     serde_json::to_writer(&mut *script, &(path, searchable))?;
@@ -146,10 +161,8 @@ pub fn run(script: &Path, args: &[OsString]) -> Result<bool> {
         }
         ensure!(query.replace(arg).is_none(), "{USAGE}");
     }
-    let query = query
-        .filter(|query| !query.is_empty())
-        .context(USAGE)?
-        .to_lowercase();
+    let query = query.filter(|query| !query.is_empty()).context(USAGE)?;
+    let query = fold_case(query);
     let mut catalog = BufReader::new(File::open(script).context("opening mounted search script")?);
     let mut out = BufWriter::new(io::stdout().lock());
     if !scopes.contains(&true) {
@@ -174,4 +187,27 @@ pub fn run(script: &Path, args: &[OsString]) -> Result<bool> {
     }
     out.flush()?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold_case;
+
+    #[test]
+    fn greek_sigma_forms_fold_to_the_same_text() {
+        for text in ["\u{03A3}", "\u{03C3}", "\u{03C2}"] {
+            assert_eq!(fold_case(text), "\u{03C3}", "{text}");
+        }
+        let indexed = fold_case("\u{039F}\u{03A3} status");
+        assert_eq!(indexed, fold_case("\u{03BF}\u{03C2} STATUS"));
+        assert!(indexed.contains(&fold_case("\u{03A3}")));
+        assert!(indexed.contains(&fold_case("\u{03C3}")));
+    }
+
+    #[test]
+    fn ascii_and_other_letters_keep_lowercase_matching() {
+        assert_eq!(fold_case("STATUS"), "status");
+        assert_eq!(fold_case("\u{00C4}rger"), "\u{00E4}rger");
+        assert_eq!(fold_case("missing"), "missing");
+    }
 }
