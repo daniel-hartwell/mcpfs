@@ -86,17 +86,40 @@ impl Server {
         if let Some(env) = &self.token_env {
             let token =
                 std::env::var(env).with_context(|| format!("reading bearer token from {env}"))?;
-            ensure!(
-                !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic()),
-                "invalid bearer token in {env}"
-            );
+            ensure!(is_valid_token(&token), "invalid bearer token in {env}");
             Ok(Some(token))
         } else if self.name.is_none() && self.uri != "stdio://" {
-            Ok(std::env::var(LEGACY_TOKEN_ENV).ok())
+            legacy_bearer_token(std::env::var_os(LEGACY_TOKEN_ENV))
         } else {
             Ok(None)
         }
     }
+}
+
+/// A bearer token is sent verbatim in the `Authorization` header, so it must be
+/// non-empty and contain only visible ASCII characters.
+fn is_valid_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Validate `MCPFS_BEARER_TOKEN` like a named server's `--bearer-token-env`
+/// value. Unlike the named option, an empty legacy value means "no token",
+/// the same as leaving the variable unset.
+fn legacy_bearer_token(value: Option<OsString>) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let token = value
+        .into_string()
+        .map_err(|_| anyhow!("invalid bearer token in {LEGACY_TOKEN_ENV}"))?;
+    if token.is_empty() {
+        return Ok(None);
+    }
+    ensure!(
+        is_valid_token(&token),
+        "invalid bearer token in {LEGACY_TOKEN_ENV}"
+    );
+    Ok(Some(token))
 }
 
 pub fn parse_mount(args: &[OsString]) -> Result<(&Path, Vec<Server>)> {
@@ -349,6 +372,32 @@ mod tests {
         assert_eq!(remote.resources, ["file://b"]);
         assert_eq!(remote.token_env.as_deref(), Some("MCP_REMOTE_TOKEN"));
         assert!(remote.command.is_empty());
+    }
+
+    #[test]
+    fn legacy_bearer_token_is_validated_like_named_tokens() {
+        let token = |value: Option<OsString>| legacy_bearer_token(value).map_err(|e| e.to_string());
+        assert_eq!(token(None), Ok(None));
+        assert_eq!(token(Some(OsString::new())), Ok(None));
+        assert_eq!(
+            token(Some("abc.DEF-123".into())),
+            Ok(Some("abc.DEF-123".to_owned()))
+        );
+        for bad in ["abc\n", "abc def", "abc\t", "abc\u{7f}"] {
+            assert_eq!(
+                token(Some(bad.into())),
+                Err("invalid bearer token in MCPFS_BEARER_TOKEN".to_owned()),
+                "{bad:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            assert_eq!(
+                token(Some(OsString::from_vec(vec![b'a', 0xff]))),
+                Err("invalid bearer token in MCPFS_BEARER_TOKEN".to_owned())
+            );
+        }
     }
 
     #[test]
