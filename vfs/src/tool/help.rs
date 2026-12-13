@@ -265,6 +265,12 @@ fn line(out: &mut HelpPage, indent: usize, text: &str) -> fmt::Result {
     Ok(())
 }
 
+fn declares_parameters(input: &Value) -> bool {
+    ["properties", "patternProperties"]
+        .iter()
+        .any(|key| input[key].as_object().is_some_and(|p| !p.is_empty()))
+}
+
 fn sorted_fields(v: &Value) -> Vec<(&String, &Value)> {
     let mut fields: Vec<_> = v.as_object().into_iter().flatten().collect();
     fields.sort_unstable_by(|a, b| a.0.cmp(b.0));
@@ -273,6 +279,8 @@ fn sorted_fields(v: &Value) -> Vec<(&String, &Value)> {
 
 // Only infer a bare call for a plain argument object. A schema with no properties
 // can still require input through required, minProperties, a reference or a composition.
+// Declared properties do not stop a bare call when none of them is required: an
+// absent property is never checked against its subschema, so {} stays valid.
 pub(super) fn defaults_to_empty_object(input: &Value) -> bool {
     input["type"] == "object"
         && input.as_object().is_some_and(|schema| {
@@ -280,9 +288,7 @@ pub(super) fn defaults_to_empty_object(input: &Value) -> bool {
                 "type" | "$schema" | "$id" | "$comment" | "$defs" | "definitions" | "title"
                 | "description" | "default" | "examples" | "deprecated" | "readOnly"
                 | "writeOnly" => true,
-                "properties" | "patternProperties" => {
-                    value.as_object().is_some_and(|p| p.is_empty())
-                }
+                "properties" | "patternProperties" => value.is_object(),
                 "required" => value.as_array().is_some_and(Vec::is_empty),
                 "additionalProperties" => value.is_boolean(),
                 _ => false,
@@ -468,7 +474,9 @@ fn render(
     out.write_str("\nDESCRIPTION\n")?;
     line(out, 2, description)?;
     writeln!(out, "\nSYNOPSIS\n  {command} --help")?;
-    if default_empty {
+    if default_empty && declares_parameters(input) && has_named_options {
+        writeln!(out, "  {command} [--pretty] [TOOL_OPTIONS]")?;
+    } else if default_empty {
         writeln!(out, "  {command} [--pretty]")?;
     } else if has_named_options {
         writeln!(out, "  {command} [--pretty] TOOL_OPTIONS")?;
@@ -489,7 +497,11 @@ fn render(
         line(
             out,
             2,
-            "No declared parameters. A call with no input sends {}.",
+            if declares_parameters(input) {
+                "Every parameter is optional. A call with no input sends {}."
+            } else {
+                "No declared parameters. A call with no input sends {}."
+            },
         )?;
         if input.get("additionalProperties").is_none() {
             line(out, 2, "The schema allows additional properties.")?;

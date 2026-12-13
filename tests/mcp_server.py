@@ -184,7 +184,7 @@ def dispatch(method, params):
         names = (
             ["do_stuff"]
             if not params.get("cursor")
-            else ["bad/tool", "lookup", "fail", "rpc_error", "result_format"]
+            else ["bad/tool", "lookup", "fail", "rpc_error", "result_format", "needs_count"]
         )
         if FIXTURE_NAME and params.get("cursor"):
             names.append(f"{FIXTURE_NAME}_only")
@@ -196,6 +196,8 @@ def dispatch(method, params):
                     "description": "Return the arguments",
                     "inputSchema": {"type": "object", "properties": {}}
                     if name == "bad/tool"
+                    else {**SCHEMA, "required": ["foo"]}
+                    if name == "needs_count"
                     else SCHEMA,
                     **({"outputSchema": SCHEMA} if name != "result_format" else {}),
                     **(

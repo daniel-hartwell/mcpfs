@@ -123,6 +123,26 @@ fn empty_parameters_are_distinct_from_constraints_without_named_properties() {
             "The schema forbids additional properties.",
         ),
         (
+            json!({"type":"object", "properties":{"token":{"type":"string"}}, "required":[]}),
+            true,
+            "--token (optional)  string",
+        ),
+        (
+            json!({"type":"object", "patternProperties":{"^x-":{"type":"string"}}}),
+            true,
+            "patternProperties",
+        ),
+        (
+            json!({"type":"object", "properties":{"token":{"type":"string"}}, "required":["token"]}),
+            false,
+            "--token (required)  string",
+        ),
+        (
+            json!({"type":"object", "properties":{"token":{"type":"string"}}, "minProperties":1}),
+            false,
+            "minProperties  1",
+        ),
+        (
             json!({"type":"object", "minProperties":1}),
             false,
             "minProperties  1",
@@ -137,11 +157,18 @@ fn empty_parameters_are_distinct_from_constraints_without_named_properties() {
         let output = shell(&desc, &["--pretty", "--help"]);
         assert!(output.status.success());
         let manual = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(
-            manual.contains("No declared parameters."),
-            empty,
-            "{manual}"
-        );
+        let bare = manual.contains("A call with no input sends {}.");
+        assert_eq!(bare, empty, "{manual}");
+        if bare {
+            let declared = !schema["properties"]
+                .as_object()
+                .is_none_or(serde_json::Map::is_empty)
+                || !schema["patternProperties"]
+                    .as_object()
+                    .is_none_or(serde_json::Map::is_empty);
+            assert_eq!(manual.contains("Every parameter is optional."), declared);
+            assert_eq!(manual.contains("No declared parameters."), !declared);
+        }
         assert!(manual.contains(expected), "{manual}");
     }
 }
@@ -424,4 +451,60 @@ fn option_analysis_skips_descriptive_text_and_stops_at_its_work_budget() {
     let options = help::option_types(&schema, 16).unwrap();
     assert_eq!(options.fields["count"], "integer");
     assert!(help::option_types(&schema, 4).is_none());
+}
+
+#[test]
+fn all_optional_parameters_allow_a_bare_call() {
+    let cases = [
+        (
+            json!({"type":"object", "properties":{"token":{"type":"string", "description":"Optional."}}}),
+            "--stdin-or-empty",
+            Some("portal_info [--pretty] [TOOL_OPTIONS]"),
+        ),
+        (
+            json!({"type":"object", "properties":{}}),
+            "--stdin-or-empty",
+            Some("portal_info [--pretty]\n"),
+        ),
+        (
+            json!({"type":"object", "properties":{"token":{"type":"string"}}, "required":["token"]}),
+            "-",
+            None,
+        ),
+        (descriptor()["inputSchema"].clone(), "-", None),
+    ];
+    for (schema, mode, synopsis) in cases {
+        let desc = json!({"name":"portal_info", "inputSchema":schema});
+        let source = String::from_utf8(script(Path::new("/driver"), "portal_info", &desc)).unwrap();
+        assert!(
+            source.contains(&format!("\ndefault_stdin={mode}\n")),
+            "{source}"
+        );
+        let help = shell(&desc, &["--help"]);
+        assert!(help.status.success());
+        let manual = String::from_utf8(help.stdout).unwrap();
+        if let Some(synopsis) = synopsis {
+            assert!(manual.contains(synopsis), "{manual}");
+        }
+        // With no options, the script passes the stdin mode to the driver.
+        let bare = decoded_call(&desc);
+        assert_eq!(bare, mode, "{schema}");
+    }
+}
+
+// Return the stdin mode that a bare call (no arguments, empty stdin) hands to the driver.
+fn decoded_call(desc: &Value) -> String {
+    let output = shell(desc, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let words: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(words[..3], ["/a b/c'd", "invoke", "mounted tool"]);
+    words[3..].join(" ")
 }

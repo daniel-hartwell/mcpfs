@@ -114,11 +114,16 @@ def check_tool_cli(tool, call_log):
         )
 
     assert "Return the arguments" in output("--help")
-    invalid = subprocess.run([tool], input="", text=True, capture_output=True, timeout=10)
+    # do_stuff declares only optional parameters, so a bare call sends {}.
+    bare = subprocess.run([tool], input="", text=True, capture_output=True, timeout=10)
+    assert bare.returncode == 0 and json.loads(bare.stdout) == {}, bare.stderr
+    # needs_count requires foo, so a bare call still asks for JSON.
+    required = tool.with_name("needs_count")
+    invalid = subprocess.run([required], input="", text=True, capture_output=True, timeout=10)
     assert invalid.returncode != 0 and "JSON object on stdin" in invalid.stderr
     invalid = subprocess.run([tool, "--foo=wrong"], text=True, capture_output=True, timeout=10)
     assert invalid.returncode != 0 and "--foo" in invalid.stderr
-    assert not call_log.exists()
+    assert call_log.read_text().splitlines() == ["do_stuff"]
 
     args = {"foo": 1234, "enabled": True, "value": "first\nsecond\r\nliteral\\n", "pretty": False}
     raw = json.dumps(args)
@@ -134,7 +139,7 @@ def check_tool_cli(tool, call_log):
         assert (result.count("\n") > 1) == pretty
         if not pretty:
             assert result == json.dumps(json.loads(result), separators=(",", ":")) + "\n"
-    assert call_log.read_text().splitlines() == ["do_stuff"] * 4
+    assert call_log.read_text().splitlines() == ["do_stuff"] * 5
 
     master, slave = pty.openpty()
     try:
@@ -145,9 +150,12 @@ def check_tool_cli(tool, call_log):
         assert not result.stderr
         assert json.loads(result.stdout) == {}
         os.write(master, b'{"foo":42}\n\x04')
-        prompt = subprocess.run([tool], stdin=slave, text=True, capture_output=True, timeout=10)
+        prompt = subprocess.run([required], stdin=slave, text=True, capture_output=True, timeout=10)
         assert prompt.returncode == 0 and "JSON object on stdin" in prompt.stderr
         assert json.loads(prompt.stdout) == {"foo": 42}
+        bare = subprocess.run([tool], stdin=slave, text=True, capture_output=True, timeout=10)
+        assert bare.returncode == 0 and not bare.stderr
+        assert json.loads(bare.stdout) == {}
     finally:
         os.close(master)
         os.close(slave)
